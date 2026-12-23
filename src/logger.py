@@ -1,38 +1,39 @@
+"""Logging configuration helper for the credit card fraud detection pipeline."""
+
+from __future__ import annotations
+
 import logging
-import os
 from datetime import datetime
-import sys
+from pathlib import Path
 
-# Create logs directory
-logs_dir = os.path.join(os.getcwd(), "logs")
-os.makedirs(logs_dir, exist_ok=True)
+LOG_FORMAT = "[%(asctime)s] %(levelname)s %(name)s:%(lineno)d - %(message)s"
 
-# Log file path
-LOG_FILE = f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.log"
-LOG_FILE_PATH = os.path.join(logs_dir, LOG_FILE)
 
-# Configure logging
-logging.basicConfig(
-    filename=LOG_FILE_PATH,
-    format="[%(asctime)s] %(lineno)d %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-    force=True
-)
+def configure_logging(
+    log_dir: Path | None = None,
+    level: int = logging.INFO,
+) -> Path | None:
+    """Configure console logging and optionally write logs to a timestamped file.
 
-class CustomException(Exception):
-    def __init__(self, error_message, error_detail: sys):
-        super().__init__(error_message)
-        _, _, exc_tb = error_detail.exc_info()
-        file_name = exc_tb.tb_frame.f_code.co_filename
-        line_number = exc_tb.tb_lineno
-        self.error_message = f"Error in {file_name} at line {line_number}: {error_message}"
+    Avoids import-time filesystem side effects and never calls force=True on the
+    root logger unless explicitly configured here via dedicated handlers.
+    """
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    log_file_path: Path | None = None
 
-    def __str__(self):
-        return self.error_message
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file_path = log_dir / f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.log"
+        handlers.append(logging.FileHandler(log_file_path, encoding="utf-8"))
 
-# if __name__ == "__main__":
-#     try:
-#         a = 1 / 0
-#     except Exception as e:
-#         logging.exception("Custom exception occurred")
-#         raise CustomException(e, sys)
+    root_logger = logging.getLogger()
+    root_logger.setLevel(level)
+    formatter = logging.Formatter(LOG_FORMAT)
+    for handler in handlers:
+        handler.setFormatter(formatter)
+        root_logger.addHandler(handler)
+
+    return log_file_path
+
+
+__all__ = ["LOG_FORMAT", "configure_logging", "logging"]

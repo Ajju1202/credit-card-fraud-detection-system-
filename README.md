@@ -1,1 +1,100 @@
-## end to end credit card fraud detection project
+# End-to-End Credit Card Fraud Detection System
+
+A modular, supervised Machine Learning pipeline for detecting fraudulent credit card transactions, built with reproducible data ingestion, leakage-free preprocessing, imbalance-aware model selection (PR-AUC), batch scoring, automated tests, and GitHub Actions CI.
+
+---
+
+## Key Features
+
+- **Data Ingestion** ([`src/components/data_ingestion.py`](src/components/data_ingestion.py)) — validates required `Class` target column, removes exact duplicates, and creates stratified train/test CSV splits.
+- **Data Transformation** ([`src/components/data_transformation.py`](src/components/data_transformation.py)) — fits median imputation + `StandardScaler` strictly on the training split to prevent data leakage.
+- **Model Training & Selection** ([`src/components/model_trainer.py`](src/components/model_trainer.py)) — trains class-imbalance-aware `LogisticRegression`, `RandomForestClassifier`, and `HistGradientBoostingClassifier`, selects the best model by **PR-AUC** (`average_precision_score`), and saves `artifacts/model.joblib` + `artifacts/metrics.json`.
+- **Batch Inference** ([`src/pipeline/predict_pipeline.py`](src/pipeline/predict_pipeline.py)) — validates input feature schemas, scores transactions with `fraud_probability` and configurable `--threshold`, and exports predictions to CSV.
+- **Safe Logging & Exceptions** ([`src/logger.py`](src/logger.py), [`src/exception.py`](src/exception.py)) — avoids import-time filesystem/root-logger side effects and handles missing tracebacks safely.
+
+---
+
+## Dataset
+
+This project expects a labeled CSV dataset containing numeric transaction features and a binary `Class` column (`0` = Normal, `1` = Fraud), such as the Kaggle [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset (`creditcard.csv`). The dataset is not bundled in this repository.
+
+---
+
+## Installation
+
+```bash
+git clone https://github.com/Ajju1202/credit-card-fraud-detection-system-.git
+cd credit-card-fraud-detection-system-
+pip install -r requirements.txt
+```
+
+Optional experimentation libraries (`imbalanced-learn`, `xgboost`, `lightgbm`, `matplotlib`, `seaborn`, `tensorflow`, `jupyter`) are listed in `requirements-optional.txt`.
+
+---
+
+## Usage
+
+### Train the pipeline
+
+```bash
+python -m src.pipeline.train_pipeline \
+  --data-csv creditcard.csv \
+  --artifacts-dir artifacts \
+  --test-size 0.2 \
+  --random-state 42
+```
+
+Add `--log-dir logs` to also save a timestamped log file. Outputs created under `artifacts/`:
+- `raw.csv`, `train.csv`, `test.csv`
+- `preprocessor.joblib`
+- `model.joblib`
+- `metrics.json`
+
+### Score new transactions
+
+```bash
+python -m src.pipeline.predict_pipeline \
+  --input-csv new_transactions.csv \
+  --output-csv artifacts/predictions.csv \
+  --threshold 0.5
+```
+
+---
+
+## Running Tests & Lint
+
+The test suite runs completely offline using synthetic imbalanced transaction data:
+
+```bash
+pip install pytest ruff
+python -m py_compile setup.py src/logger.py src/exception.py src/utils.py \
+  src/components/*.py src/pipeline/*.py tests/test_fraud_pipeline.py
+ruff check setup.py src tests
+pytest -v
+```
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/workflows/ci.yml              # GitHub Actions syntax, lint, and test workflow
+├── src/
+│   ├── components/
+│   │   ├── data_ingestion.py             # Validation, deduplication, stratified split
+│   │   ├── data_transformation.py        # Leakage-free imputation & scaling pipeline
+│   │   └── model_trainer.py              # Imbalance-aware training & PR-AUC selection
+│   ├── pipeline/
+│   │   ├── train_pipeline.py             # End-to-end training CLI
+│   │   └── predict_pipeline.py           # Batch scoring CLI
+│   ├── exception.py                      # Traceback-safe CustomException
+│   ├── logger.py                         # Opt-in console/file logging configuration
+│   └── utils.py                          # joblib/JSON persistence & binary metrics
+├── tests/test_fraud_pipeline.py          # Offline pytest unit & end-to-end tests
+├── setup.py                              # Package metadata & requirements parser
+├── requirements.txt                      # Core runtime dependencies
+├── requirements-optional.txt             # Optional experimentation packages
+├── pyproject.toml                        # pytest and ruff configuration
+└── README.md
+```

@@ -1,0 +1,8 @@
+# Optional libraries for experimentation, visualization, and alternative models
+imbalanced-learn>=0.12
+xgboost>=2.1
+lightgbm>=4.5
+matplotlib>=3.9
+seaborn>=0.13
+tensorflow>=2.16
+jupyter>=1.0
