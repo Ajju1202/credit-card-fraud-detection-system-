@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -11,24 +13,48 @@ from src.utils import load_object
 
 
 class PredictPipeline:
-    """Loads saved preprocessor and model artifacts to score new transactions."""
+    """Loads saved preprocessor and model artifacts once and scores new transactions."""
 
     def __init__(
         self,
         model_path: Path = Path("artifacts") / "model.joblib",
         preprocessor_path: Path = Path("artifacts") / "preprocessor.joblib",
+        metrics_path: Path | None = Path("artifacts") / "metrics.json",
     ) -> None:
         self.model_path = Path(model_path)
         self.preprocessor_path = Path(preprocessor_path)
+        self.metrics_path = Path(metrics_path) if metrics_path is not None else None
+        self._model: Any | None = None
+        self._preprocessor_bundle: dict[str, Any] | None = None
 
-    def predict(self, features: pd.DataFrame, threshold: float = 0.5) -> pd.DataFrame:
-        """Return fraud probabilities and binary classifications for input rows."""
+    def _load_artifacts(self) -> tuple[Any, dict[str, Any]]:
+        if self._preprocessor_bundle is None:
+            self._preprocessor_bundle = load_object(self.preprocessor_path)
+        if self._model is None:
+            self._model = load_object(self.model_path)
+        return self._model, self._preprocessor_bundle
+
+    def resolve_threshold(self, threshold: float | None = 0.5) -> float:
+        """Resolve an explicit threshold or load recommended_threshold from metrics.json."""
+        if threshold is None:
+            if self.metrics_path is not None and self.metrics_path.is_file():
+                payload = json.loads(self.metrics_path.read_text(encoding="utf-8"))
+                recommended = payload.get("recommended_threshold")
+                if isinstance(recommended, (int, float)) and 0.0 <= float(recommended) <= 1.0:
+                    return float(recommended)
+            return 0.5
+
         if not 0.0 <= threshold <= 1.0:
             raise ValueError(f"threshold must be between 0.0 and 1.0, got {threshold}")
+        return float(threshold)
+
+    def predict(self, features: pd.DataFrame, threshold: float | None = 0.5) -> pd.DataFrame:
+        """Return fraud probabilities, binary classifications, and threshold used."""
         if features.empty:
             raise ValueError("Input features DataFrame must not be empty.")
 
-        bundle = load_object(self.preprocessor_path)
+        active_threshold = self.resolve_threshold(threshold)
+        model, bundle = self._load_artifacts()
         preprocessor = bundle["preprocessor"]
         feature_columns: list[str] = bundle["feature_columns"]
 
@@ -36,14 +62,14 @@ class PredictPipeline:
         if missing:
             raise ValueError(f"Input features are missing required columns: {missing}")
 
-        model = load_object(self.model_path)
         transformed = preprocessor.transform(features[feature_columns])
         probabilities = model.predict_proba(transformed)[:, 1]
-        predictions = (probabilities >= threshold).astype(int)
+        predictions = (probabilities >= active_threshold).astype(int)
 
         output = features.copy().reset_index(drop=True)
         output["fraud_probability"] = probabilities
         output["predicted_class"] = predictions
+        output["threshold_used"] = active_threshold
         return output
 
 
@@ -60,7 +86,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("artifacts") / "preprocessor.joblib",
         help="Saved preprocessor artifact",
     )
+    parser.add_argument(
+        "--metrics-path",
+        type=Path,
+        default=Path("artifacts") / "metrics.json",
+        help="Saved metrics.json containing recommended_threshold",
+    )
     parser.add_argument("--threshold", type=float, default=0.5, help="Probability cutoff for fraud alerts")
+    parser.add_argument(
+        "--use-recommended-threshold",
+        action="store_true",
+        help="Use recommended_threshold from metrics.json instead of --threshold",
+    )
     return parser
 
 
@@ -73,11 +110,13 @@ def main(argv: list[str] | None = None) -> None:
     pipeline = PredictPipeline(
         model_path=args.model_path,
         preprocessor_path=args.preprocessor_path,
+        metrics_path=args.metrics_path,
     )
-    scored = pipeline.predict(features, threshold=args.threshold)
+    threshold = None if args.use_recommended_threshold else args.threshold
+    scored = pipeline.predict(features, threshold=threshold)
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
     scored.to_csv(args.output_csv, index=False)
-    print(f"Scored {len(scored)} rows -> {args.output_csv}")
+    print(f"Scored {len(scored)} rows -> {args.output_csv} (threshold={scored['threshold_used'].iloc[0]:.4f})")
 
 
 if __name__ == "__main__":

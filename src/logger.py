@@ -18,20 +18,31 @@ def configure_logging(
     Avoids import-time filesystem side effects and never calls force=True on the
     root logger unless explicitly configured here via dedicated handlers.
     """
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    root_logger = logging.getLogger()
+    root_logger.setLevel(level)
+    formatter = logging.Formatter(LOG_FORMAT)
     log_file_path: Path | None = None
+
+    has_stream = any(
+        type(h) is logging.StreamHandler for h in root_logger.handlers
+    )
+    if not has_stream:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        root_logger.addHandler(stream_handler)
 
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file_path = log_dir / f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.log"
-        handlers.append(logging.FileHandler(log_file_path, encoding="utf-8"))
-
-    root_logger = logging.getLogger()
-    root_logger.setLevel(level)
-    formatter = logging.Formatter(LOG_FORMAT)
-    for handler in handlers:
-        handler.setFormatter(formatter)
-        root_logger.addHandler(handler)
+        resolved = log_file_path.resolve()
+        has_file = any(
+            isinstance(h, logging.FileHandler) and Path(h.baseFilename).resolve() == resolved
+            for h in root_logger.handlers
+        )
+        if not has_file:
+            file_handler = logging.FileHandler(log_file_path, encoding="utf-8")
+            file_handler.setFormatter(formatter)
+            root_logger.addHandler(file_handler)
 
     return log_file_path
 

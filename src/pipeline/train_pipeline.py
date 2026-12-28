@@ -69,8 +69,9 @@ def main(argv: list[str] | None = None) -> None:
         test_size=args.test_size,
         random_state=args.random_state,
     )
-    print(f"Best model: {summary['best_model']}")
-    print(f"Metrics:    {summary['best_metrics']}")
+    print(f"Best model:            {summary['best_model']}")
+    print(f"Recommended threshold: {summary['recommended_threshold']:.4f}")
+    print(f"Metrics:               {summary['best_metrics']}")
 
 
 if __name__ == "__main__":

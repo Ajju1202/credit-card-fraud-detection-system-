@@ -59,6 +59,14 @@ class DataIngestion:
             raise ValueError(f"Dataset '{source}' is missing target column '{TARGET_COL}'.")
         if df.shape[1] < 2:
             raise ValueError("Dataset must contain at least one feature column plus 'Class'.")
+        if df[TARGET_COL].isna().any():
+            raise ValueError(f"Target column '{TARGET_COL}' contains missing values.")
+
+        target_values = set(df[TARGET_COL].unique().tolist())
+        if not target_values.issubset({0, 1}):
+            raise ValueError(
+                f"Expected binary target '{TARGET_COL}' in {{0, 1}}, got {sorted(target_values)}"
+            )
 
         before = len(df)
         df = df.drop_duplicates().reset_index(drop=True)
@@ -66,7 +74,7 @@ class DataIngestion:
         if removed:
             LOGGER.info("Removed %d exact duplicate rows during ingestion", removed)
 
-        target = df[TARGET_COL]
+        target = df[TARGET_COL].astype(int)
         stratify = target if target.nunique() > 1 and target.value_counts().min() >= 2 else None
 
         train_df, test_df = train_test_split(

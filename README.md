@@ -6,11 +6,11 @@ A modular, supervised Machine Learning pipeline for detecting fraudulent credit 
 
 ## Key Features
 
-- **Data Ingestion** ([`src/components/data_ingestion.py`](src/components/data_ingestion.py)) — validates required `Class` target column, removes exact duplicates, and creates stratified train/test CSV splits.
+- **Data Ingestion** ([`src/components/data_ingestion.py`](src/components/data_ingestion.py)) — validates required `Class` target column (no missing values, strictly binary `{0, 1}`), removes exact duplicates, and creates stratified train/test CSV splits.
 - **Data Transformation** ([`src/components/data_transformation.py`](src/components/data_transformation.py)) — fits median imputation + `StandardScaler` strictly on the training split to prevent data leakage.
-- **Model Training & Selection** ([`src/components/model_trainer.py`](src/components/model_trainer.py)) — trains class-imbalance-aware `LogisticRegression`, `RandomForestClassifier`, and `HistGradientBoostingClassifier`, selects the best model by **PR-AUC** (`average_precision_score`), and saves `artifacts/model.joblib` + `artifacts/metrics.json`.
-- **Batch Inference** ([`src/pipeline/predict_pipeline.py`](src/pipeline/predict_pipeline.py)) — validates input feature schemas, scores transactions with `fraud_probability` and configurable `--threshold`, and exports predictions to CSV.
-- **Safe Logging & Exceptions** ([`src/logger.py`](src/logger.py), [`src/exception.py`](src/exception.py)) — avoids import-time filesystem/root-logger side effects and handles missing tracebacks safely.
+- **Model Training & Threshold Tuning** ([`src/components/model_trainer.py`](src/components/model_trainer.py)) — trains class-imbalance-aware `LogisticRegression`, `RandomForestClassifier`, and `HistGradientBoostingClassifier`, selects the best model by **PR-AUC** (`average_precision_score`), tunes the optimal F1 threshold along the Precision-Recall curve, and saves `artifacts/model.joblib` + `artifacts/metrics.json` (including confusion matrix and thresholded metrics).
+- **Batch Inference** ([`src/pipeline/predict_pipeline.py`](src/pipeline/predict_pipeline.py)) — caches loaded artifacts lazily, validates input feature schemas, supports explicit `--threshold` or `--use-recommended-threshold`, and exports `fraud_probability`, `predicted_class`, and `threshold_used` to CSV.
+- **Safe Logging & Exceptions** ([`src/logger.py`](src/logger.py), [`src/exception.py`](src/exception.py)) — avoids import-time side effects and duplicate handlers, and handles missing tracebacks safely.
 
 ---
 
@@ -48,7 +48,7 @@ Add `--log-dir logs` to also save a timestamped log file. Outputs created under 
 - `raw.csv`, `train.csv`, `test.csv`
 - `preprocessor.joblib`
 - `model.joblib`
-- `metrics.json`
+- `metrics.json` (includes `recommended_threshold`, `metrics_at_recommended_threshold`, and `confusion_matrix_at_recommended_threshold`)
 
 ### Score new transactions
 
@@ -56,8 +56,10 @@ Add `--log-dir logs` to also save a timestamped log file. Outputs created under 
 python -m src.pipeline.predict_pipeline \
   --input-csv new_transactions.csv \
   --output-csv artifacts/predictions.csv \
-  --threshold 0.5
+  --use-recommended-threshold
 ```
+
+*(Or pass `--threshold 0.5` to override with a custom cutoff.)*
 
 ---
 

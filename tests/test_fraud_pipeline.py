@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -13,8 +14,10 @@ import pytest
 from setup import get_requirements
 from src.components.data_ingestion import DataIngestion, DataIngestionConfig
 from src.components.data_transformation import DataTransformation, DataTransformationConfig
+from src.components.model_trainer import find_best_f1_threshold
 from src.exception import CustomException
 from src.logger import configure_logging
+from src.pipeline import predict_pipeline as predict_module
 from src.pipeline.predict_pipeline import PredictPipeline
 from src.pipeline.train_pipeline import run_training_pipeline
 
@@ -51,14 +54,22 @@ def test_custom_exception_handles_with_and_without_traceback() -> None:
     assert "test_fraud_pipeline.py" in str(inside)
 
 
-def test_configure_logging_writes_optional_file(tmp_path: Path) -> None:
+def test_configure_logging_writes_optional_file_without_duplicate_stream_handlers(
+    tmp_path: Path,
+) -> None:
+    root = logging.getLogger()
+    before_streams = sum(1 for h in root.handlers if type(h) is logging.StreamHandler)
     log_dir = tmp_path / "logs"
     log_path = configure_logging(log_dir=log_dir)
+    configure_logging(log_dir=None)
+    after_streams = sum(1 for h in root.handlers if type(h) is logging.StreamHandler)
+
     assert log_path is not None
     assert log_path.is_file()
+    assert after_streams == max(before_streams, 1)
 
 
-def test_data_ingestion_validates_and_splits_stratified(tmp_path: Path) -> None:
+def test_data_ingestion_validates_target_and_splits_stratified(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="creditcard.csv"):
         DataIngestion(DataIngestionConfig(source_path=tmp_path / "missing.csv")).initiate_data_ingestion()
 
@@ -66,6 +77,16 @@ def test_data_ingestion_validates_and_splits_stratified(tmp_path: Path) -> None:
     pd.DataFrame({"V1": [1.0, 2.0]}).to_csv(bad_csv, index=False)
     with pytest.raises(ValueError, match="Class"):
         DataIngestion(DataIngestionConfig(source_path=bad_csv)).initiate_data_ingestion()
+
+    nan_target_csv = tmp_path / "nan_target.csv"
+    pd.DataFrame({"V1": [1.0, 2.0], "Class": [0, np.nan]}).to_csv(nan_target_csv, index=False)
+    with pytest.raises(ValueError, match="missing values"):
+        DataIngestion(DataIngestionConfig(source_path=nan_target_csv)).initiate_data_ingestion()
+
+    non_binary_csv = tmp_path / "non_binary.csv"
+    pd.DataFrame({"V1": [1.0, 2.0], "Class": [0, 2]}).to_csv(non_binary_csv, index=False)
+    with pytest.raises(ValueError, match="binary target"):
+        DataIngestion(DataIngestionConfig(source_path=non_binary_csv)).initiate_data_ingestion()
 
     df = _make_synthetic_fraud_df()
     df = pd.concat([df, df.iloc[[0]]], ignore_index=True)
@@ -81,6 +102,14 @@ def test_data_ingestion_validates_and_splits_stratified(tmp_path: Path) -> None:
     test_df = pd.read_csv(test_path)
     assert len(train_df) + len(test_df) == 180
     assert test_df["Class"].sum() == 4
+
+
+def test_find_best_f1_threshold_handles_skewed_and_single_class() -> None:
+    y_true = np.array([0, 0, 0, 1, 1])
+    y_proba = np.array([0.05, 0.12, 0.25, 0.35, 0.42])
+    threshold = find_best_f1_threshold(y_true, y_proba)
+    assert 0.25 < threshold <= 0.35
+    assert find_best_f1_threshold(np.zeros(5), np.linspace(0, 1, 5)) == 0.5
 
 
 def test_data_transformation_imputes_and_fits_train_only(tmp_path: Path) -> None:
@@ -107,7 +136,10 @@ def test_data_transformation_imputes_and_fits_train_only(tmp_path: Path) -> None
     assert np.allclose(X_train.mean(axis=0), 0.0, atol=1e-7)
 
 
-def test_train_and_predict_pipeline_end_to_end(tmp_path: Path) -> None:
+def test_train_and_predict_pipeline_end_to_end_with_threshold_and_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     df = _make_synthetic_fraud_df()
     csv_path = tmp_path / "creditcard.csv"
     df.to_csv(csv_path, index=False)
@@ -122,21 +154,39 @@ def test_train_and_predict_pipeline_end_to_end(tmp_path: Path) -> None:
 
     assert summary["best_model"] in {"LogisticRegression", "RandomForest", "HistGradientBoosting"}
     assert summary["best_metrics"]["pr_auc"] > 0.85
+    assert 0.0 <= summary["recommended_threshold"] <= 1.0
+    assert len(summary["confusion_matrix_at_recommended_threshold"]) == 2
 
     metrics_file = artifacts_dir / "metrics.json"
-    assert metrics_file.is_file()
     saved_metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
-    assert saved_metrics["best_model"] == summary["best_model"]
+    assert saved_metrics["recommended_threshold"] == pytest.approx(summary["recommended_threshold"])
+    assert "metrics_at_recommended_threshold" in saved_metrics
+
+    real_loader = predict_module.load_object
+    load_calls = 0
+
+    def counting_loader(path: Path):
+        nonlocal load_calls
+        load_calls += 1
+        return real_loader(path)
+
+    monkeypatch.setattr(predict_module, "load_object", counting_loader)
 
     predictor = PredictPipeline(
         model_path=artifacts_dir / "model.joblib",
         preprocessor_path=artifacts_dir / "preprocessor.joblib",
+        metrics_path=metrics_file,
     )
     sample = df.drop(columns=["Class"]).head(10)
-    scored = predictor.predict(sample, threshold=0.5)
-    assert len(scored) == 10
-    assert ((scored["fraud_probability"] >= 0.0) & (scored["fraud_probability"] <= 1.0)).all()
-    assert set(scored["predicted_class"]).issubset({0, 1})
+    scored_auto = predictor.predict(sample, threshold=None)
+    scored_custom = predictor.predict(sample, threshold=0.5)
+
+    assert load_calls == 2  # preprocessor + model loaded once and cached across calls
+    assert len(scored_auto) == 10
+    assert np.allclose(scored_auto["threshold_used"], summary["recommended_threshold"])
+    assert np.allclose(scored_custom["threshold_used"], 0.5)
+    assert ((scored_auto["fraud_probability"] >= 0.0) & (scored_auto["fraud_probability"] <= 1.0)).all()
+    assert set(scored_auto["predicted_class"]).issubset({0, 1})
 
     with pytest.raises(ValueError, match="missing required columns"):
         predictor.predict(sample.drop(columns=["Amount"]))
