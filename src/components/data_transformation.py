@@ -50,8 +50,12 @@ class DataTransformation:
         train_df = pd.read_csv(train_path)
         test_df = pd.read_csv(test_path)
 
+        if train_df.empty or test_df.empty:
+            raise ValueError("Both train and test splits must be non-empty.")
         if TARGET_COL not in train_df.columns or TARGET_COL not in test_df.columns:
             raise ValueError(f"Both train and test splits must contain '{TARGET_COL}'.")
+        if train_df[TARGET_COL].isna().any() or test_df[TARGET_COL].isna().any():
+            raise ValueError(f"Target column '{TARGET_COL}' must not contain missing values.")
 
         feature_columns = [col for col in train_df.columns if col != TARGET_COL]
         missing_in_test = [col for col in feature_columns if col not in test_df.columns]

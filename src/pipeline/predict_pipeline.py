@@ -38,7 +38,12 @@ class PredictPipeline:
         """Resolve an explicit threshold or load recommended_threshold from metrics.json."""
         if threshold is None:
             if self.metrics_path is not None and self.metrics_path.is_file():
-                payload = json.loads(self.metrics_path.read_text(encoding="utf-8"))
+                try:
+                    payload = json.loads(self.metrics_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Failed to parse metrics JSON at '{self.metrics_path}': {exc}"
+                    ) from exc
                 recommended = payload.get("recommended_threshold")
                 if isinstance(recommended, (int, float)) and 0.0 <= float(recommended) <= 1.0:
                     return float(recommended)
@@ -48,7 +53,12 @@ class PredictPipeline:
             raise ValueError(f"threshold must be between 0.0 and 1.0, got {threshold}")
         return float(threshold)
 
-    def predict(self, features: pd.DataFrame, threshold: float | None = 0.5) -> pd.DataFrame:
+    def predict(
+        self,
+        features: pd.DataFrame,
+        threshold: float | None = 0.5,
+        sort_by_risk: bool = False,
+    ) -> pd.DataFrame:
         """Return fraud probabilities, binary classifications, and threshold used."""
         if features.empty:
             raise ValueError("Input features DataFrame must not be empty.")
@@ -70,6 +80,8 @@ class PredictPipeline:
         output["fraud_probability"] = probabilities
         output["predicted_class"] = predictions
         output["threshold_used"] = active_threshold
+        if sort_by_risk:
+            output = output.sort_values("fraud_probability", ascending=False).reset_index(drop=True)
         return output
 
 
@@ -98,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use recommended_threshold from metrics.json instead of --threshold",
     )
+    parser.add_argument(
+        "--sort-by-risk",
+        action="store_true",
+        help="Sort output rows descending by fraud_probability for analyst triage",
+    )
     return parser
 
 
@@ -113,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
         metrics_path=args.metrics_path,
     )
     threshold = None if args.use_recommended_threshold else args.threshold
-    scored = pipeline.predict(features, threshold=threshold)
+    scored = pipeline.predict(features, threshold=threshold, sort_by_risk=args.sort_by_risk)
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
     scored.to_csv(args.output_csv, index=False)
     print(f"Scored {len(scored)} rows -> {args.output_csv} (threshold={scored['threshold_used'].iloc[0]:.4f})")

@@ -56,6 +56,7 @@ def evaluate_binary_classifier(
         "precision": float(precision_score(y_arr, y_pred, zero_division=0)),
         "recall": float(recall_score(y_arr, y_pred, zero_division=0)),
         "f1": float(f1_score(y_arr, y_pred, zero_division=0)),
+        "alert_rate": float(np.mean(y_pred)),
         "roc_auc": float(roc_auc_score(y_arr, y_proba)) if has_both_classes else float("nan"),
         "pr_auc": (
             float(average_precision_score(y_arr, y_proba)) if has_both_classes else float("nan")
